@@ -108,6 +108,11 @@ function triplet(values: (number | null | undefined)[]) {
   };
 }
 
+// SQLite has no `percentile_cont(...) within group (...)` aggregate, so we pull
+// raw metric rows and compute percentiles in JS. The algorithm is nearest-rank
+// (lower), not linear interpolation like Postgres' `percentile_cont`. For
+// small samples the two can differ materially at p95; document this in release
+// notes if customers compare values across the migration.
 function percentile(values: number[], p: number): number {
   if (values.length === 0) return 0;
   const sorted = [...values].sort((a, b) => a - b);

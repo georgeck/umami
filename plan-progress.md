@@ -107,3 +107,41 @@ Status legend: `[ ]` pending · `[~]` in progress · `[x]` done · `[!]` blocked
 - Phase 11 mostly complete. Lint baseline preserved (1 pre-existing err + 8 warnings); tests 32/32 green; full `pnpm build` succeeds (57 routes generated). Dev smoke + cypress E2E deferred (recommend running before merge).
 - Phase 12 complete. README, .env.example, AGENTS.md updated; CONTRIBUTING.md needed no changes.
 - Migration complete.
+
+## Post-review fixes (second-opinion audit)
+
+After committing the migration, a second agent reviewed the diff and surfaced
+five issues. All five were verified against the source and fixed:
+
+- **#1 (medium, regex filters):** `OPERATORS.regex`/`notRegex` were silently
+  degrading to `LIKE` (`src/lib/prisma.ts:mapFilter`), so patterns like
+  `^/docs` or `foo.*bar` stopped matching. Added `src/lib/sqlite-regex.ts`
+  which wraps `better-sqlite3`'s `Database.prototype.prepare` to register a
+  JS-backed `REGEXP` function on every internal Database the adapter creates.
+  `mapFilter` now emits `column regexp ?` / `column not regexp ?`. Verified
+  end-to-end: anchored (`^/docs`), exact (`^/about$`), alternation
+  (`/(docs|blog)/`), character class (`/docs/[a-z]+`), and `notRegex` all
+  return correct result sets through `/api/websites/:id/metrics`.
+- **#2 (medium, percentiles):** Nearest-rank vs Postgres `percentile_cont`
+  interpolation. Behavior is unchanged (documented as a SQLite limit in
+  AGENTS.md); added a code-level rationale comment to
+  `getPerformance.ts`, `getPerformanceMetrics.ts`.
+- **#3 (low, count semantics):** `getPerformanceMetrics` count now reflects
+  only rows with non-null metric values (matches the percentile sample size).
+  Kept new behavior; added a comment documenting the change vs the old
+  Postgres `count(*)`.
+- **#4 (low, check-db PATH):** `node scripts/check-db.js` failed with
+  `prisma: command not found` because `execSync('prisma migrate deploy')`
+  relied on the pnpm-injected PATH. Switched to a path-resolved invocation
+  (`resolve(__dirname, '..', 'node_modules', '.bin', 'prisma')`); verified
+  `node scripts/check-db.js` runs standalone.
+- **#5 (low, dead deps):** Removed `@clickhouse/client` and `kafkajs` from
+  `package.json` — the source that imported them was deleted in Phase 6 but
+  the deps were missed. `pnpm install` uninstalls both.
+
+Validation after fixes:
+- `pnpm lint` — 1 pre-existing error + 8 warnings + 10 infos (baseline preserved).
+- `pnpm test` — 32/32 passing across 7 files.
+- Direct `node scripts/check-db.js` — succeeds (was failing before #4).
+- Dev-server smoke — all 5 regex/notRegex filter shapes return correct rows.
+

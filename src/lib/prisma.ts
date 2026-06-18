@@ -3,6 +3,7 @@ import debug from 'debug';
 import { PrismaClient } from '@/generated/prisma/client';
 import { DEFAULT_PAGE_SIZE, FILTER_COLUMNS, OPERATORS, SESSION_COLUMNS } from './constants';
 import { filtersObjectToArray } from './params';
+import './sqlite-regex';
 import type { Operator, QueryFilters, QueryOptions } from './types';
 
 const log = debug('umami:prisma');
@@ -96,10 +97,11 @@ function mapFilter(
     case OPERATORS.doesNotContain:
       return `${table}.${column} not like ${value}`;
     case OPERATORS.regex:
-      // SQLite has no built-in POSIX regex; fall back to LIKE semantics.
-      return `${table}.${column} like ${value}`;
+      // Uses the REGEXP function registered in `src/lib/sqlite-regex.ts`.
+      // Pattern is bound as the next positional parameter; see mapFilter's caller.
+      return `${table}.${column} regexp ${value}`;
     case OPERATORS.notRegex:
-      return `${table}.${column} not like ${value}`;
+      return `${table}.${column} not regexp ${value}`;
     default:
       return '';
   }

@@ -58,6 +58,11 @@ export async function getPerformanceMetrics(
       p50: percentile(values, 0.5),
       p75: percentile(values, 0.75),
       p95: percentile(values, 0.95),
+      // Intentional: `count` reflects the sample size used for the percentiles
+      // (rows with a non-null value for the selected metric). The previous
+      // Postgres implementation used `count(*)`, which included rows where the
+      // metric was null and therefore exceeded the percentile sample size.
+      // Kept as-is after the SQLite migration review; document if surfaced.
       count: values.length,
     });
   }
@@ -66,6 +71,9 @@ export async function getPerformanceMetrics(
   return limit ? result.slice(0, limit) : result;
 }
 
+// Nearest-rank percentile (lower rank). Postgres' `percentile_cont` would
+// linearly interpolate between adjacent ranks; on small samples the values
+// can differ. See getPerformance.ts for the longer rationale.
 function percentile(values: number[], p: number): number {
   if (values.length === 0) return 0;
   const sorted = [...values].sort((a, b) => a - b);

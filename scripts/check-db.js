@@ -1,10 +1,19 @@
 /* eslint-disable no-console */
 import 'dotenv/config';
 import { execSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
 import chalk from 'chalk';
 import semver from 'semver';
 import { PrismaClient } from '../generated/prisma/client.js';
+
+// Resolve the prisma CLI from the project's own node_modules so this script
+// works whether invoked via `pnpm check-db`, `node scripts/check-db.js`, or
+// `npx node scripts/check-db.js` (pnpm puts .bin on PATH; plain node does not).
+const __dirname = fileURLToPath(new URL('.', import.meta.url));
+const prismaBin = resolve(__dirname, '..', 'node_modules', '.bin', 'prisma');
+
 
 // SQLite 3.25.0 added window function support, which the relational query
 // layer relies on (e.g. row_number() over (partition by ...) in entry/exit
@@ -67,7 +76,7 @@ async function checkDatabaseVersion() {
 
 async function applyMigration() {
   if (!process.env.SKIP_DB_MIGRATION) {
-    console.log(execSync('prisma migrate deploy').toString());
+    console.log(execSync(`${prismaBin} migrate deploy`).toString());
 
     success('Database is up to date.');
   }

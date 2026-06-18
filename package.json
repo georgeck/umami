@@ -52,7 +52,6 @@
     ".next/cache"
   ],
   "dependencies": {
-    "@clickhouse/client": "^1.18.2",
     "@date-fns/utc": "^1.2.0",
     "@dicebear/collection": "^9.4.2",
     "@dicebear/core": "^9.4.2",
@@ -87,7 +86,6 @@
     "isbot": "^5.1.37",
     "jsonwebtoken": "^9.0.3",
     "jszip": "^3.10.1",
-    "kafkajs": "^2.1.0",
     "lucide-react": "^1.7.0",
     "maxmind": "^5.0.5",
     "next": "16.2.6",

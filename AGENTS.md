@@ -72,7 +72,7 @@ A clean checkout is missing several artifacts that the source imports. Build the
 - **Limits to be aware of when adding queries**:
   - SQLite has no `percentile_cont(...) within group (...)`. The performance reports (`src/queries/sql/reports/getPerformance.ts`, `getPerformanceMetrics.ts`, `src/queries/sql/performance/getPerformanceStats.ts`) fetch raw metric rows and compute percentiles in JS.
   - SQLite has no `distinct on (col)` — use `row_number() over (partition by ...)` window subqueries (SQLite ≥ 3.25).
-  - SQLite has no POSIX regex (`~*`/`!~*`) — filters fall back to `like`. `regexp_replace('^www.', '')` is rewritten inline as `case when col like 'www.%' then substr(col, 5) else col end`.
+  - SQLite has no POSIX regex operators (`~*`/`!~*`). For the app-level filter operators `regex`/`notRegex` exposed in the UI (`OPERATORS.regex` in `src/lib/constants.ts`, mapped in `src/lib/prisma.ts:mapFilter`), `src/lib/sqlite-regex.ts` registers a JS-backed `REGEXP` function on every `better-sqlite3` Database by prototype-patching `prepare`. The patch loads as a side-effect import from `src/lib/prisma.ts`. `regexp_replace('^www.', '')` is rewritten inline as `case when col like 'www.%' then substr(col, 5) else col end` because the host app never calls it as a free-form function.
   - `concat(a, b, ...)` must be written as `(a || b || ...)`.
   - `= ANY(arr)` / `!= ALL(arr)` are handled by the `{{param}}` rewriter, which expands array bindings into `?, ?, ?` placeholders.
 - **Tracker** (`src/tracker/index.js`) is a standalone IIFE shipped to third-party sites; it is plain JS (not part of the Next app) and depends on `__COLLECT_API_HOST__` / `__COLLECT_API_ENDPOINT__` compile-time replacements injected by rollup.
