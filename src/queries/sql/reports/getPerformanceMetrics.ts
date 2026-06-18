@@ -1,6 +1,4 @@
-import clickhouse from '@/lib/clickhouse';
 import { SESSION_COLUMNS } from '@/lib/constants';
-import { CLICKHOUSE, PRISMA, runQuery } from '@/lib/db';
 import prisma from '@/lib/prisma';
 import type { QueryFilters } from '@/lib/types';
 import type { PerformanceParameters } from './getPerformance';
@@ -22,19 +20,7 @@ export async function getPerformanceMetrics(
     limit?: number,
   ]
 ) {
-  return runQuery({
-    [PRISMA]: () => relationalQuery(...args),
-    [CLICKHOUSE]: () => clickhouseQuery(...args),
-  });
-}
-
-async function relationalQuery(
-  websiteId: string,
-  parameters: PerformanceParameters,
-  filters: QueryFilters,
-  column: string,
-  limit?: number,
-): Promise<PerformanceMetricsData[]> {
+  const [websiteId, parameters, filters, column, limit] = args;
   const { startDate, endDate, metric = 'lcp' } = parameters;
   const { rawQuery, parseFilters } = prisma;
   const { filterQuery, joinSessionQuery, cohortQuery, queryParams } = parseFilters(
@@ -42,58 +28,47 @@ async function relationalQuery(
     { joinSession: SESSION_COLUMNS.includes(column) },
   );
 
-  return rawQuery(
+  // SQLite has no `percentile_cont(...) within group (...)` aggregate.
+  // Pull raw (name, metric) rows and compute percentiles per group in JS.
+  const rows: { name: string; metric: number | null }[] = await rawQuery(
     `
-    select
-      ${column} as "name",
-      percentile_cont(0.5) within group (order by ${metric}) as p50,
-      percentile_cont(0.75) within group (order by ${metric}) as p75,
-      percentile_cont(0.95) within group (order by ${metric}) as p95,
-      count(*) as count
+    select ${column} as "name", ${metric} as "metric"
     from website_event
     ${cohortQuery}
     ${joinSessionQuery}
-    where website_event.website_id = {{websiteId::uuid}}
+    where website_event.website_id = {{websiteId}}
       and website_event.event_type = 5
       and website_event.created_at between {{startDate}} and {{endDate}}
       ${filterQuery}
-    group by ${column}
-    order by p75 desc
-    ${limit ? `limit ${limit}` : ''}
     `,
     { ...queryParams, startDate, endDate },
   );
+
+  const groups = new Map<string, number[]>();
+  for (const row of rows) {
+    if (row.name == null || row.metric == null || row.metric === undefined) continue;
+    if (!groups.has(row.name)) groups.set(row.name, []);
+    groups.get(row.name)?.push(Number(row.metric));
+  }
+
+  const result: PerformanceMetricsData[] = [];
+  for (const [name, values] of groups) {
+    result.push({
+      name,
+      p50: percentile(values, 0.5),
+      p75: percentile(values, 0.75),
+      p95: percentile(values, 0.95),
+      count: values.length,
+    });
+  }
+
+  result.sort((a, b) => b.p75 - a.p75);
+  return limit ? result.slice(0, limit) : result;
 }
 
-async function clickhouseQuery(
-  websiteId: string,
-  parameters: PerformanceParameters,
-  filters: QueryFilters,
-  column: string,
-  limit?: number,
-): Promise<PerformanceMetricsData[]> {
-  const { startDate, endDate, metric = 'lcp' } = parameters;
-  const { rawQuery, parseFilters } = clickhouse;
-  const { filterQuery, cohortQuery, queryParams } = parseFilters({ ...filters, websiteId });
-
-  return rawQuery<PerformanceMetricsData[]>(
-    `
-    select
-      ${column} as "name",
-      quantile(0.5)(${metric}) as p50,
-      quantile(0.75)(${metric}) as p75,
-      quantile(0.95)(${metric}) as p95,
-      count() as count
-    from website_event
-    ${cohortQuery}
-    where website_event.website_id = {websiteId:UUID}
-      and website_event.event_type = 5
-      and website_event.created_at between {startDate:DateTime64} and {endDate:DateTime64}
-      ${filterQuery}
-    group by ${column}
-    order by p75 desc
-    ${limit ? `limit ${limit}` : ''}
-    `,
-    { ...queryParams, startDate, endDate },
-  );
+function percentile(values: number[], p: number): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.floor(p * sorted.length));
+  return sorted[idx];
 }

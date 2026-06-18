@@ -1,5 +1,3 @@
-import clickhouse from '@/lib/clickhouse';
-import { CLICKHOUSE, PRISMA, runQuery } from '@/lib/db';
 import prisma from '@/lib/prisma';
 import type { QueryFilters } from '@/lib/types';
 
@@ -13,70 +11,53 @@ export interface PerformanceStatsResult {
 }
 
 export async function getPerformanceStats(...args: [websiteId: string, filters: QueryFilters]) {
-  return runQuery({
-    [PRISMA]: () => relationalQuery(...args),
-    [CLICKHOUSE]: () => clickhouseQuery(...args),
-  });
-}
-
-async function relationalQuery(
-  websiteId: string,
-  filters: QueryFilters,
-): Promise<PerformanceStatsResult> {
+  const [websiteId, filters] = args;
   const { rawQuery, parseFilters } = prisma;
   const { filterQuery, joinSessionQuery, cohortQuery, queryParams } = parseFilters({
     ...filters,
     websiteId,
   });
 
-  const result = await rawQuery(
-    `
-    select
-      percentile_cont(0.75) within group (order by lcp) as lcp,
-      percentile_cont(0.75) within group (order by inp) as inp,
-      percentile_cont(0.75) within group (order by cls) as cls,
-      percentile_cont(0.75) within group (order by fcp) as fcp,
-      percentile_cont(0.75) within group (order by ttfb) as ttfb,
-      count(*) as count
-    from website_event
-    ${cohortQuery}
-    ${joinSessionQuery}
-    where website_event.website_id = {{websiteId::uuid}}
-      and website_event.event_type = 5
-      and website_event.created_at between {{startDate}} and {{endDate}}
-      ${filterQuery}
-    `,
-    queryParams,
-  );
+  // SQLite has no `percentile_cont(...) within group (...)` ordered-set aggregate.
+  // Pull the raw metric columns and compute the 75th percentile in JS.
+  const rows: { lcp: number | null; inp: number | null; cls: number | null; fcp: number | null; ttfb: number | null }[] =
+    await rawQuery(
+      `
+      select lcp, inp, cls, fcp, ttfb
+      from website_event
+      ${cohortQuery}
+      ${joinSessionQuery}
+      where website_event.website_id = {{websiteId}}
+        and website_event.event_type = 5
+        and website_event.created_at between {{startDate}} and {{endDate}}
+        ${filterQuery}
+      `,
+      queryParams,
+    );
 
-  return result?.[0] || { lcp: 0, inp: 0, cls: 0, fcp: 0, ttfb: 0, count: 0 };
+  if (rows.length === 0) {
+    return { lcp: 0, inp: 0, cls: 0, fcp: 0, ttfb: 0, count: 0 };
+  }
+
+  return {
+    lcp: percentile(rows.map(r => r.lcp)),
+    inp: percentile(rows.map(r => r.inp)),
+    cls: percentile(rows.map(r => r.cls)),
+    fcp: percentile(rows.map(r => r.fcp)),
+    ttfb: percentile(rows.map(r => r.ttfb)),
+    count: rows.length,
+  };
 }
 
-async function clickhouseQuery(
-  websiteId: string,
-  filters: QueryFilters,
-): Promise<PerformanceStatsResult> {
-  const { rawQuery, parseFilters } = clickhouse;
-  const { filterQuery, cohortQuery, queryParams } = parseFilters({ ...filters, websiteId });
+function percentile(values: (number | null | undefined)[], p = 0.75): number {
+  const sorted = values
+    .filter((v): v is number => typeof v === 'number' && !Number.isNaN(v))
+    .sort((a, b) => a - b);
 
-  const result = await rawQuery<PerformanceStatsResult>(
-    `
-    select
-      quantile(0.75)(lcp) as lcp,
-      quantile(0.75)(inp) as inp,
-      quantile(0.75)(cls) as cls,
-      quantile(0.75)(fcp) as fcp,
-      quantile(0.75)(ttfb) as ttfb,
-      count() as count
-    from website_event
-    ${cohortQuery}
-    where website_event.website_id = {websiteId:UUID}
-      and website_event.event_type = 5
-      and website_event.created_at between {startDate:DateTime64} and {endDate:DateTime64}
-      ${filterQuery}
-    `,
-    queryParams,
-  );
+  if (sorted.length === 0) return 0;
 
-  return result?.[0] || { lcp: 0, inp: 0, cls: 0, fcp: 0, ttfb: 0, count: 0 };
+  // Nearest-rank percentile (matches the meaning of Postgres `percentile_cont`
+  // closely enough for display purposes; not interpolated).
+  const idx = Math.min(sorted.length - 1, Math.floor(p * sorted.length));
+  return sorted[idx];
 }

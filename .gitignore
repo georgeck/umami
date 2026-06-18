@@ -50,3 +50,10 @@ yarn-error.log*
 *.env.*
 
 *.dev.yml
+
+# databases
+*.db
+*.db-journal
+
+# local agent config
+skills-lock.json

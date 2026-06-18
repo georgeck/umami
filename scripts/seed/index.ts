@@ -1,6 +1,6 @@
 /* eslint-disable no-console */
 import 'dotenv/config';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
 import { type Prisma, PrismaClient } from '../../src/generated/prisma/client.js';
 import { getSessionCountForDay } from './distributions/temporal.js';
 import {
@@ -275,23 +275,19 @@ function createPrismaClient(): PrismaClient {
     throw new Error(
       'DATABASE_URL environment variable is not set.\n' +
         'Please set DATABASE_URL in your .env file or environment.\n' +
-        'Example: DATABASE_URL=postgresql://user:password@localhost:5432/umami',
+        'Example: DATABASE_URL=file:./prisma/umami.db',
     );
   }
 
-  let schema: string | undefined;
-  try {
-    const connectionUrl = new URL(url);
-    schema = connectionUrl.searchParams.get('schema') ?? undefined;
-  } catch {
+  if (!url.startsWith('file:')) {
     throw new Error(
-      'DATABASE_URL is not a valid URL.\n' +
-        'Expected format: postgresql://user:password@host:port/database\n' +
+      'DATABASE_URL must be a SQLite file URL.\n' +
+        'Expected format: file:./path/to/database.db\n' +
         `Received: ${url.substring(0, 30)}...`,
     );
   }
 
-  const adapter = new PrismaPg({ connectionString: url }, { schema });
+  const adapter = new PrismaBetterSqlite3({ url }, { timestampFormat: 'iso8601' });
 
   return new PrismaClient({
     adapter,

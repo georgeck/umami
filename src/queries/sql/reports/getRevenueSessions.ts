@@ -1,5 +1,3 @@
-import clickhouse from '@/lib/clickhouse';
-import { CLICKHOUSE, PRISMA, runQuery } from '@/lib/db';
 import prisma from '@/lib/prisma';
 import type { QueryFilters } from '@/lib/types';
 
@@ -8,13 +6,7 @@ const FUNCTION_NAME = 'getRevenueSessions';
 export async function getRevenueSessions(
   ...args: [websiteId: string, currency: string, filters: QueryFilters]
 ) {
-  return runQuery({
-    [PRISMA]: () => relationalQuery(...args),
-    [CLICKHOUSE]: () => clickhouseQuery(...args),
-  });
-}
-
-async function relationalQuery(websiteId: string, currency: string, filters: QueryFilters) {
+  const [websiteId, currency, filters] = args;
   const { pagedRawQuery, parseFilters } = prisma;
   const { search } = filters;
   const { filterQuery, dateQuery, cohortQuery, queryParams } = parseFilters({
@@ -25,10 +17,10 @@ async function relationalQuery(websiteId: string, currency: string, filters: Que
   });
 
   const searchQuery = search
-    ? `and (session.browser ilike {{search}}
-           or session.os ilike {{search}}
-           or session.device ilike {{search}}
-           or session.city ilike {{search}})`
+    ? `and (session.browser like {{search}}
+           or session.os like {{search}}
+           or session.device like {{search}}
+           or session.city like {{search}})`
     : '';
 
   return pagedRawQuery(
@@ -59,11 +51,11 @@ async function relationalQuery(websiteId: string, currency: string, filters: Que
     join (
       select distinct session_id
       from revenue
-      where website_id = {{websiteId::uuid}}
+      where website_id = {{websiteId}}
       and revenue.created_at between {{startDate}} and {{endDate}}
         and upper(currency) = {{currency}}
     ) rev on rev.session_id = website_event.session_id
-    where website_event.website_id = {{websiteId::uuid}}
+    where website_event.website_id = {{websiteId}}
     ${dateQuery}
     ${filterQuery}
     ${searchQuery}
@@ -80,64 +72,6 @@ async function relationalQuery(websiteId: string, currency: string, filters: Que
       session.region,
       session.city
     order by max(website_event.created_at) desc
-    `,
-    queryParams,
-    filters,
-    FUNCTION_NAME,
-  );
-}
-
-async function clickhouseQuery(websiteId: string, currency: string, filters: QueryFilters) {
-  const { pagedRawQuery, parseFilters, getDateStringSQL } = clickhouse;
-  const { search } = filters;
-  const { filterQuery, dateQuery, cohortQuery, queryParams } = parseFilters({
-    ...filters,
-    websiteId,
-    currency,
-  });
-
-  const searchQuery = search
-    ? `and ((positionCaseInsensitive(browser, {search:String}) > 0)
-           or (positionCaseInsensitive(city, {search:String}) > 0)
-           or (positionCaseInsensitive(os, {search:String}) > 0)
-           or (positionCaseInsensitive(device, {search:String}) > 0))`
-    : '';
-
-  return pagedRawQuery(
-    `
-    select
-      session_id as id,
-      website_id as websiteId,
-      hostname,
-      browser,
-      os,
-      device,
-      screen,
-      language,
-      country,
-      region,
-      city,
-      ${getDateStringSQL('min(created_at)')} as firstAt,
-      ${getDateStringSQL('max(created_at)')} as lastAt,
-      uniq(visit_id) as visits,
-      sumIf(1, event_type = 1) as views,
-      sumIf(1, event_type = 2) as events,
-      max(created_at) as createdAt
-    from website_event
-    ${cohortQuery}
-    where website_id = {websiteId:UUID}
-    ${dateQuery}
-    ${filterQuery}
-    ${searchQuery}
-      and session_id in (
-        select distinct session_id
-        from website_revenue
-        where website_id = {websiteId:UUID}
-        ${dateQuery}
-          and upper(currency) = {currency:String}
-      )
-    group by session_id, website_id, hostname, browser, os, device, screen, language, country, region, city
-    order by max(created_at) desc
     `,
     queryParams,
     filters,

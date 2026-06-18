@@ -5,11 +5,10 @@ services:
     ports:
       - "3000:3000"
     environment:
-      DATABASE_URL: postgresql://umami:umami@db:5432/umami
+      DATABASE_URL: file:/data/umami.db
       APP_SECRET: replace-me-with-a-random-string
-    depends_on:
-      db:
-        condition: service_healthy
+    volumes:
+      - umami-data:/data
     init: true
     restart: always
     healthcheck:
@@ -17,19 +16,5 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
-  db:
-    image: postgres:15-alpine
-    environment:
-      POSTGRES_DB: umami
-      POSTGRES_USER: umami
-      POSTGRES_PASSWORD: umami
-    volumes:
-      - umami-db-data:/var/lib/postgresql/data
-    restart: always
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
 volumes:
-  umami-db-data:
+  umami-data:

@@ -28,7 +28,7 @@ A detailed getting started guide can be found at [umami.is/docs](https://umami.i
 ### Requirements
 
 - A server with Node.js version 18.18+.
-- A PostgreSQL database version v12.14+.
+- A SQLite database (bundled with the app — no separate database server required). SQLite 3.25+ is required for window function support.
 
 ### Get the source code and install packages
 
@@ -43,14 +43,11 @@ pnpm install
 Create an `.env` file with the following:
 
 ```bash
-DATABASE_URL=connection-url
+DATABASE_URL=file:./prisma/umami.db
+APP_SECRET=replace-me-with-a-random-string
 ```
 
-The connection URL format:
-
-```bash
-postgresql://username:mypassword@localhost:5432/mydb
-```
+The connection URL uses the `file:` scheme and points at a path on the local filesystem. Relative paths are resolved from the project root.
 
 ### Build the Application
 
@@ -80,7 +77,7 @@ Docker image:
 docker pull docker.umami.is/umami-software/umami:latest
 ```
 
-Docker compose (Runs Umami with a PostgreSQL database):
+Docker compose (Runs Umami with an embedded SQLite database persisted to a named volume):
 
 ```bash
 docker compose up -d

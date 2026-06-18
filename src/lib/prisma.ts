@@ -1,5 +1,4 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { readReplicas } from '@prisma/extension-read-replicas';
+import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
 import debug from 'debug';
 import { PrismaClient } from '@/generated/prisma/client';
 import { DEFAULT_PAGE_SIZE, FILTER_COLUMNS, OPERATORS, SESSION_COLUMNS } from './constants';
@@ -19,67 +18,66 @@ const PRISMA_LOG_OPTIONS = {
   ],
 };
 
+// SQLite strftime patterns. SQLite always operates in UTC, so these mirror the
+// previous Postgres DATE_FORMATS_UTC (ISO-like with "T" separator and "Z" suffix).
 const DATE_FORMATS = {
-  minute: 'YYYY-MM-DD HH24:MI:00',
-  hour: 'YYYY-MM-DD HH24:00:00',
-  day: 'YYYY-MM-DD HH24:00:00',
-  month: 'YYYY-MM-01 HH24:00:00',
-  year: 'YYYY-01-01 HH24:00:00',
-};
-
-const DATE_FORMATS_UTC = {
-  minute: 'YYYY-MM-DD"T"HH24:MI:00"Z"',
-  hour: 'YYYY-MM-DD"T"HH24:00:00"Z"',
-  day: 'YYYY-MM-DD"T"HH24:00:00"Z"',
-  month: 'YYYY-MM-01"T"HH24:00:00"Z"',
-  year: 'YYYY-01-01"T"HH24:00:00"Z"',
+  minute: '%Y-%m-%dT%H:%M:00Z',
+  hour: '%Y-%m-%dT%H:00:00Z',
+  day: '%Y-%m-%dT00:00:00Z',
+  month: '%Y-%m-01T00:00:00Z',
+  year: '%Y-01-01T00:00:00Z',
 };
 
 function getAddIntervalQuery(field: string, interval: string): string {
-  return `${field} + interval '${interval}'`;
+  // Postgres accepts `interval '5 minute'`; SQLite uses modifiers like `'+5 minutes'`.
+  // Normalize the incoming interval string into SQLite's `+N unit` modifier form.
+  const match = interval.match(/^\s*(\d+)\s+(minute|hour|day|month|year)s?\s*$/i);
+  const modifier = match ? `+${match[1]} ${match[2].toLowerCase()}s` : `+${interval}`;
+  return `datetime(${field}, '${modifier}')`;
 }
 
 function getDayDiffQuery(field1: string, field2: string): string {
-  return `${field1}::date - ${field2}::date`;
+  return `cast(julianday(${field1}) - julianday(${field2}) as integer)`;
 }
 
 function getCastColumnQuery(field: string, type: string): string {
-  return `${field}::${type}`;
+  return `cast(${field} as ${type})`;
 }
 
-function getDateSQL(field: string, unit: string, timezone?: string): string {
-  if (timezone && timezone !== 'utc') {
-    return `to_char(date_trunc('${unit}', ${field} at time zone '${timezone}'), '${DATE_FORMATS[unit]}')`;
-  }
-
-  return `to_char(date_trunc('${unit}', ${field}), '${DATE_FORMATS_UTC[unit]}')`;
+function getDateSQL(field: string, unit: string, _timezone?: string): string {
+  // SQLite has no `at time zone`; all values are treated as UTC. The timezone
+  // argument is accepted for API compatibility but ignored.
+  return `strftime('${DATE_FORMATS[unit]}', ${field})`;
 }
 
-function getDateWeeklySQL(field: string, timezone?: string) {
-  return `concat(extract(dow from (${field} at time zone '${timezone}')), ':', to_char((${field} at time zone '${timezone}'), 'HH24'))`;
+function getDateWeeklySQL(field: string, _timezone?: string) {
+  // %w = day of week (0=Sunday), %H = two-digit hour. Matches Postgres
+  // `extract(dow from ts) || ':' || to_char(ts, 'HH24')`.
+  return `strftime('%w:%H', ${field})`;
 }
 
 export function getTimestampSQL(field: string) {
-  return `floor(extract(epoch from ${field}))`;
+  return `cast(strftime('%s', ${field}) as integer)`;
 }
 
 function getTimestampDiffSQL(field1: string, field2: string): string {
-  return `floor(extract(epoch from (${field2} - ${field1})))`;
+  return `cast(strftime('%s', ${field2}) as integer) - cast(strftime('%s', ${field1}) as integer)`;
 }
 
 function getSearchSQL(column: string, param: string = 'search'): string {
-  return `and ${column} ilike {{${param}}}`;
+  // SQLite `like` is case-insensitive for ASCII by default, matching Postgres `ilike`.
+  return `and ${column} like {{${param}}}`;
 }
 
 function mapFilter(
   column: string,
   operator: string,
   name: string,
-  type: string = '',
+  _type: string = '',
   paramName?: string,
 ) {
   const param = paramName ?? name;
-  const value = `{{${param}${type ? `::${type}` : ''}}}`;
+  const value = `{{${param}}}`;
 
   if (name.startsWith('cohort_')) {
     name = name.slice('cohort_'.length);
@@ -89,17 +87,19 @@ function mapFilter(
 
   switch (operator) {
     case OPERATORS.equals:
-      return `${table}.${column} = ANY(${value})`;
+      // The rewriter expands array params into `?, ?, ?` placeholders.
+      return `${table}.${column} in (${value})`;
     case OPERATORS.notEquals:
-      return `${table}.${column} != ALL(${value})`;
+      return `${table}.${column} not in (${value})`;
     case OPERATORS.contains:
-      return `${table}.${column} ilike ${value}`;
+      return `${table}.${column} like ${value}`;
     case OPERATORS.doesNotContain:
-      return `${table}.${column} not ilike ${value}`;
+      return `${table}.${column} not like ${value}`;
     case OPERATORS.regex:
-      return `${table}.${column} ~* ${value}`;
+      // SQLite has no built-in POSIX regex; fall back to LIKE semantics.
+      return `${table}.${column} like ${value}`;
     case OPERATORS.notRegex:
-      return `${table}.${column} !~* ${value}`;
+      return `${table}.${column} not like ${value}`;
     default:
       return '';
   }
@@ -130,8 +130,9 @@ function getFilterQuery(filters: Record<string, any>, options: QueryOptions = {}
         }
 
         if (name === 'referrer') {
+          // SQLite has no `regexp_replace`; strip a leading `www.` with a case expression.
           andClauses.push(
-            `and (website_event.referrer_domain != regexp_replace(website_event.hostname, '^www.', '') or website_event.referrer_domain is null)`,
+            `and (website_event.referrer_domain != case when website_event.hostname like 'www.%' then substr(website_event.hostname, 5) else website_event.hostname end or website_event.referrer_domain is null)`,
           );
         }
       }
@@ -258,26 +259,27 @@ async function rawQuery(sql: string, data: Record<string, any>, name?: string): 
     log('PARAMETERS:\n', data);
     log('NAME:\n', name);
   }
-  const params = [];
-  const schema = getSchema();
-
-  if (schema) {
-    await client.$executeRawUnsafe(`SET search_path TO "${schema}";`);
-  }
+  const params: unknown[] = [];
 
   const query = sql?.replaceAll(/\{\{\s*(\w+)(::\w+)?\s*}}/g, (...args) => {
-    const [, name, type] = args;
+    const [, tokenName] = args;
+    const value = data[tokenName];
 
-    const value = data[name];
+    if (Array.isArray(value)) {
+      // Expand array bindings into positional `?` placeholders. SQLite does not
+      // support array bindings natively (Postgres `= ANY($n)`).
+      return value
+        .map(v => {
+          params.push(v);
+          return '?';
+        })
+        .join(', ');
+    }
 
     params.push(value);
-
-    return `$${params.length}${type ?? ''}`;
+    return '?';
   });
 
-  if (process.env.DATABASE_REPLICA_URL && '$replica' in client) {
-    return client.$replica().$queryRawUnsafe(query, ...params);
-  }
   return client.$queryRawUnsafe(query, ...params);
 }
 
@@ -361,58 +363,30 @@ function transaction(input: any, options?: any) {
   return client.$transaction(input, options);
 }
 
-function getSchema() {
-  const connectionUrl = new URL(process.env.DATABASE_URL);
-
-  return connectionUrl.searchParams.get('schema');
-}
-
 function getClient() {
   const url = process.env.DATABASE_URL;
-  const replicaUrl = process.env.DATABASE_REPLICA_URL;
   const logQuery = process.env.LOG_QUERY;
-  const schema = getSchema();
 
-  const baseAdapter = new PrismaPg({ connectionString: url }, { schema });
+  if (!url) {
+    throw new Error('DATABASE_URL is not set');
+  }
 
-  const baseClient = new PrismaClient({
-    adapter: baseAdapter,
+  const adapter = new PrismaBetterSqlite3({ url }, { timestampFormat: 'iso8601' });
+
+  const prismaClient = new PrismaClient({
+    adapter,
     errorFormat: 'pretty',
     ...(logQuery ? PRISMA_LOG_OPTIONS : {}),
   });
 
   if (logQuery) {
-    baseClient.$on('query', log);
+    prismaClient.$on('query', log);
   }
 
-  if (!replicaUrl) {
-    log('Prisma initialized');
-    globalThis[PRISMA] ??= baseClient;
-    return baseClient;
-  }
+  log('Prisma initialized');
 
-  const replicaAdapter = new PrismaPg({ connectionString: replicaUrl }, { schema });
-
-  const replicaClient = new PrismaClient({
-    adapter: replicaAdapter,
-    errorFormat: 'pretty',
-    ...(logQuery ? PRISMA_LOG_OPTIONS : {}),
-  });
-
-  if (logQuery) {
-    replicaClient.$on('query', log);
-  }
-
-  const extended = baseClient.$extends(
-    readReplicas({
-      replicas: [replicaClient],
-    }),
-  );
-
-  log('Prisma initialized (with replica)');
-  globalThis[PRISMA] ??= extended;
-
-  return extended;
+  globalThis[PRISMA] ??= prismaClient;
+  return prismaClient;
 }
 
 const client = (globalThis[PRISMA] || getClient()) as ReturnType<typeof getClient>;

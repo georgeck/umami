@@ -1,24 +1,24 @@
 /* eslint-disable no-console */
 import 'dotenv/config';
 import { execSync } from 'node:child_process';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
 import chalk from 'chalk';
 import semver from 'semver';
 import { PrismaClient } from '../generated/prisma/client.js';
 
-const MIN_VERSION = '9.4.0';
+// SQLite 3.25.0 added window function support, which the relational query
+// layer relies on (e.g. row_number() over (partition by ...) in entry/exit
+// page metrics and the journey report).
+const MIN_VERSION = '3.25.0';
 
 if (process.env.SKIP_DB_CHECK) {
   console.log('Skipping database check.');
   process.exit(0);
 }
 
-const url = new URL(process.env.DATABASE_URL);
+const url = process.env.DATABASE_URL;
 
-const adapter = new PrismaPg(
-  { connectionString: url.toString() },
-  { schema: url.searchParams.get('schema') },
-);
+const adapter = new PrismaBetterSqlite3({ url }, { timestampFormat: 'iso8601' });
 
 const prisma = new PrismaClient({ adapter });
 
@@ -53,16 +53,16 @@ async function checkConnection() {
 }
 
 async function checkDatabaseVersion() {
-  const query = await prisma.$queryRaw`select version() as version`;
+  const query = await prisma.$queryRawUnsafe('select sqlite_version() as version');
   const version = semver.valid(semver.coerce(query[0].version));
 
   if (semver.lt(version, MIN_VERSION)) {
     throw new Error(
-      `Database version is not compatible. Please upgrade to ${MIN_VERSION} or greater.`,
+      `SQLite version ${version} is not compatible. Please upgrade to ${MIN_VERSION} or greater.`,
     );
   }
 
-  success('Database version check successful.');
+  success(`Database version check successful (SQLite ${version}).`);
 }
 
 async function applyMigration() {
