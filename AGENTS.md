@@ -57,6 +57,28 @@ A clean checkout is missing several artifacts that the source imports. Build the
 
 `next-env.d.ts`, `.next`, `build`, `dist`, `generated`, `geo`, and `public/{script,recorder}.js` are all gitignored.
 
+## Git remotes and branches
+
+This repo is a fork. The local working branch carries a SQLite-only rewrite that does not exist upstream.
+
+- **`origin`** → `https://github.com/umami-software/umami.git` (upstream, **fetch-only** — you cannot push here). Fetch from this to sync with upstream activity.
+- **`fork`** → `git@github.com:georgeck/umami.git` (your fork, **push target**, SSH). Push all local work here.
+
+Branch layout on `fork` (https://github.com/georgeck/umami):
+
+| Branch | Contents | Purpose |
+| --- | --- | --- |
+| `dev` | Mirror of `origin/dev` (PostgreSQL+ClickHouse, 332+ commits ahead of `master`) | Tracks upstream development; PRs target this per `CONTRIBUTING.md`. Do **not** merge into `sqlite-migration`. |
+| `master` | Mirror of `origin/master` (clean, at `c0ea3aefb Migrate tests to Vitest`) | Fork's default branch; kept in sync with upstream for fast-forward. |
+| `sqlite-migration` | The SQLite migration work — 3 commits on top of `c0ea3aefb`: migration → post-review fixes → backported upstream security/correctness fixes | Active development branch. Local checkout is on this branch, tracking `fork/sqlite-migration`. |
+
+Operating rules:
+
+- **Stay on `sqlite-migration` for all SQLite-branch work.** Push to `fork` (not `origin`).
+- **Never merge `origin/dev` into `sqlite-migration`.** Dev is the PG+ClickHouse stack the migration migrated *away from*. The audit in `plan-progress.md` confirmed a merge would require re-doing the entire migration (332 commits, 492 files, zero SQLite awareness upstream). If you need a fix from dev, cherry-pick the specific commit and translate any PG/ClickHouse SQL to SQLite — see the "Upstream audit" section of `plan-progress.md` for the four commits already backported this way.
+- **Sync `fork/dev` with upstream** when needed: `git fetch origin && git push fork refs/remotes/origin/dev:refs/heads/dev --force`. Same pattern for `master`. Use the fully-qualified refspec — `origin/dev` is a remote-tracking ref, not a local branch, so `git push fork origin/dev:dev` will fail.
+- **SSH auth** is configured for `github.com` as `georgeck` (`~/.ssh/id_ed25519`). The `fork` remote uses SSH; `origin` uses HTTPS (read-only is fine).
+
 ## Environment
 
 - `.env` (gitignored, loaded via `dotenv` in configs and most scripts). **`DATABASE_URL` is required.** Format: `file:./prisma/umami.db` (or any `file:` URL pointing at the SQLite database location).
@@ -81,7 +103,7 @@ A clean checkout is missing several artifacts that the source imports. Build the
 
 - **Biome style**: single quotes, 2-space indent, line width 100, trailing commas everywhere, arrow parens only when needed, LF line endings. Imports are auto-organized by Biome (`assist.actions.source.organizeImports: on`).
 - **Tests** (see `src/test/README.md`): Vitest, co-located with source as `*.test.ts(x)` under `src/`. Use `test`, **not** `it`. Render React components via `@/test/render`. Prefer accessible Testing Library queries (`getByRole`, `getByLabelText`, `getByText`); the test-id attribute is **`data-test`** (configured in `src/test/setup.ts`), not the default `data-testid`.
-- **Git/PRs**: target the **`dev`** branch, not `master` (see `CONTRIBUTING.md`). PRs against `master` will be asked to retarget.
+- **Git/PRs**: target the **`dev`** branch on upstream, not `master` (see `CONTRIBUTING.md`). PRs against `master` will be asked to retarget. Note: the SQLite migration work on `sqlite-migration` is **not currently PR-able upstream** — it would require re-doing the migration on top of latest `dev` (see "Git remotes and branches" above and `plan-progress.md`). Push `sqlite-migration` work to `fork` only.
 
 ## Notes
 
