@@ -1,5 +1,6 @@
 import {
   EMAIL_DOMAINS,
+  LLM_DOMAINS,
   PAID_AD_PARAMS,
   SEARCH_DOMAINS,
   SHOPPING_DOMAINS,
@@ -34,6 +35,9 @@ export async function getChannelMetrics(
           website_event.utm_medium,
           website_event.utm_source,
           website_event.session_id,
+          website_event.visit_id,
+          website_event.event_id,
+          website_event.created_at,
           website_event.hostname
       from website_event
       ${cohortQuery}
@@ -51,6 +55,7 @@ export async function getChannelMetrics(
           when ${toLikeClause('utm_medium', ['referral', 'app', 'link'])} then 'referral'
           when utm_medium like '%affiliate%' then 'affiliate'
           when utm_medium like '%sms%' or utm_source like '%sms%' then 'sms'
+          when ${toLikeClause('referrer_domain', LLM_DOMAINS)} then 'llm'
           when ${toLikeClause('referrer_domain', SEARCH_DOMAINS)} or utm_medium like '%organic%' then (prefix || 'Search')
           when ${toLikeClause('referrer_domain', SOCIAL_DOMAINS)} then (prefix || 'Social')
           when ${toLikeClause('referrer_domain', EMAIL_DOMAINS)} or utm_medium like '%mail%' then 'email'
@@ -58,14 +63,32 @@ export async function getChannelMetrics(
           when ${toLikeClause('referrer_domain', VIDEO_DOMAINS)} or utm_medium like '%video%' then (prefix || 'Video')
           when referrer_domain != case when hostname like 'www.%' then substr(hostname, 5) else hostname end and referrer_domain != '' then 'referral'
           else '' end AS x,
-        count(distinct session_id) y
-      from prefix
-      group by 1
-      order by y desc)
+        session_id,
+        visit_id,
+        event_id,
+        created_at
+      from prefix),
 
-    select x, sum(y) y
-    from channels
-    where x != ''
+    visit_channels as (
+      select
+        session_id,
+        visit_id,
+        coalesce(nullif(x, ''), 'direct') as x
+      from (
+        select
+          x,
+          session_id,
+          visit_id,
+          row_number() over (
+            partition by session_id, visit_id
+            order by case when x != '' then 0 else 1 end, created_at, event_id
+          ) as row_num
+        from channels
+      ) as ranked_channels
+      where row_num = 1)
+
+    select x, count(distinct session_id) y
+    from visit_channels
     group by x
     order by y desc;
     `,

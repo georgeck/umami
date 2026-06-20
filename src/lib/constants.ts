@@ -10,6 +10,8 @@ export const LAST_TEAM_CONFIG = 'umami.last-team';
 export const VERSION_CHECK = 'umami.version-check';
 export const SHARE_TOKEN_HEADER = 'x-umami-share-token';
 export const SHARE_CONTEXT_HEADER = 'x-umami-share-context';
+export const SHARE_TOKEN_TYPE = 'share';
+export const CACHE_TOKEN_TYPE = 'cache';
 export const HOMEPAGE_URL = 'https://umami.is';
 export const DOCS_URL = 'https://umami.is/docs';
 export const REPO_URL = 'https://github.com/umami-software/umami';
@@ -350,6 +352,15 @@ export const EMAIL_DOMAINS = [
 ];
 
 export const VIDEO_DOMAINS = ['twitch.', 'youtube.'];
+
+export const LLM_DOMAINS = [
+  'chatgpt.com',
+  'claude.ai',
+  'copilot.microsoft.com',
+  'gemini.google.com',
+  'meta.ai',
+  'perplexity.ai',
+];
 
 export const PAID_AD_PARAMS = [
   'ad_id=',

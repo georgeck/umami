@@ -1,3 +1,4 @@
+import { EVENT_TYPE } from '@/lib/constants';
 import prisma from '@/lib/prisma';
 import type { QueryFilters } from '@/lib/types';
 
@@ -46,6 +47,7 @@ export async function getWebsiteSessions(...args: [websiteId: string, filters: Q
     join session on session.session_id = website_event.session_id
       and session.website_id = website_event.website_id
     where website_event.website_id = {{websiteId}}
+      and website_event.event_type != ${EVENT_TYPE.performance}
     ${dateQuery}
     ${filterQuery}
     ${searchQuery}

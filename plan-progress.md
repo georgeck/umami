@@ -145,3 +145,94 @@ Validation after fixes:
 - Direct `node scripts/check-db.js` — succeeds (was failing before #4).
 - Dev-server smoke — all 5 regex/notRegex filter shapes return correct rows.
 
+## Upstream audit (origin/dev) and backported fixes
+
+A `git fetch origin` showed origin/master unchanged but origin/dev had advanced
+332 commits / 492 files since our merge base. All dev work remains on the
+PostgreSQL+ClickHouse stack — zero SQLite awareness — so a direct merge would
+require re-doing the entire migration. Instead, we audited the dev delta for
+fixes that are dialect-independent and would otherwise leave our SQLite branch
+vulnerable or buggy, and backported only those.
+
+Backported (verified via agent-browser smoke against the running dev server):
+
+- **`8bc49a29e` Share token confusion (security, critical):** cache tokens
+  from `/api/send` and share tokens from `/api/share/:slug` were both signed
+  with the same secret and parsed without distinguishing claim types, so a
+  public cache token could be replayed as `x-umami-share-token` to read any
+  website's analytics. Added `SHARE_TOKEN_TYPE`/`CACHE_TOKEN_TYPE` to
+  `src/lib/constants.ts`; mint each token with a `type` claim; require the
+  matching type on parse in `src/lib/auth.ts` and `src/app/api/send/route.ts`.
+  Verified: replaying a fresh cache token as a share token now returns 401.
+
+- **`e9925f2e4` CSV formula injection (security, critical):** the `name` and
+  `tag` fields accepted spreadsheet-formula triggers (`=`, `+`, `-`, `@`,
+  tab, CR), which then flowed into CSV exports and could execute on open.
+  Added `safeStringParam` to `src/app/api/send/route.ts` to reject those
+  prefixes; added a sanitizer in
+  `src/app/api/websites/[websiteId]/export/route.ts` that prefixes any
+  formula-trigger cell with a single quote as defense-in-depth. Verified:
+  `=cmd|"/c calc"!A1` in `name` now returns 400; normal names still return 200.
+
+- **`05b9b42a8`, `683782551`, `f9cf21326` Session queries counted performance
+  events (correctness, high):** `getWebsiteSessions` and `getWebsiteSession`
+  joined `website_event` without excluding `EVENT_TYPE.performance`, so a
+  performance event could inflate session counts and visits. Added
+  `and website_event.event_type != ${EVENT_TYPE.performance}` to both files
+  in `src/queries/sql/sessions/`. Verified: sessions count unchanged after
+  sending a performance event for the same website.
+
+- **`a52f32604` Channel metrics visit-level attribution + LLM channel
+  (correctness, medium):** the old query assigned one channel per session
+  using whatever row the group-by happened to pick. The new version assigns
+  exactly one channel per visit via a `row_number() over (partition by
+  session_id, visit_id order by ...)` subquery, with a `direct` fallback
+  for visits that never matched a channel. Also adds a new `llm` channel
+  category (`LLM_DOMAINS` in `src/lib/constants.ts`: chatgpt.com, claude.ai,
+  copilot.microsoft.com, gemini.google.com, meta.ai, perplexity.ai). Ported
+  to SQLite in `src/queries/sql/getChannelMetrics.ts` and
+  `getChannelExpandedMetrics.ts` — `ilike`→`like`, `concat(a, b)`→`a || b`,
+  `regexp_replace(hostname, '^www.', '')`→`case when hostname like 'www.%'
+  then substr(hostname, 5) else hostname end`. Verified: an event with
+  referrer `chatgpt.com` now appears under an `llm` channel in both
+  `/api/websites/:id/metrics?type=channel` and
+  `/api/websites/:id/metrics/expanded?type=channel`.
+
+Not backported (would require full re-migration to bring over):
+
+- **Heatmap feature (20+ commits on dev):** depends on ClickHouse for
+  high-volume event writes, Kafka for streaming, and R2/S3
+  (`@aws-sdk/client-s3`) for snapshot storage. Cloud-only; no SQLite path.
+  5 new files under `src/queries/sql/heatmap/`, 3 new Prisma models
+  (`HeatmapEvent`, `HeatmapReplayPreview`, `HeatmapSnapshot`), 2 new PG
+  migrations (`20_add_heatmap`, `21_add_heatmap_preview`). If merged, the
+  new SQL files would need to be stubbed with `notImplemented()` (same
+  approach as `getEventDataUsage` / `getEventUsage`).
+
+- **Event-data / session-data series, numeric, pivot queries (13 new files
+  under `src/queries/sql/events/` and `src/queries/sql/sessions/`):** every
+  one imports `clickhouse from '@/lib/clickhouse'` and dispatches via
+  `{ [CLICKHOUSE]: ..., [PRISMA]: ... }`. Each PRISMA path is PG SQL. Would
+  need the same SQL translation pass we did for the original 50 query files.
+
+- **Dependency bumps on dev:** `@prisma/client` 7.6 → 7.8 (verify
+  `@prisma/adapter-better-sqlite3` parity), `date-fns` 2 → 4 (major),
+  `redis` 4 → 5 (major), `del` 6 → 8 (major), `TypeScript` 5.9 → 6.0,
+  added `@aws-sdk/client-s3`, `@playwright/test`, `react-resizable-panels`,
+  `react-simple-maps`, `react-error-boundary`. Cypress was dropped in
+  favor of Playwright. None of these were pulled in.
+
+- **Direct merge conflict points:** `src/lib/prisma.ts`, `src/lib/db.ts`,
+  `scripts/check-db.js`, `Dockerfile`, `package.json`, plus many files in
+  `src/queries/sql/` that we translated. A merge would need manual conflict
+  resolution and re-translation of every overlapping hunk.
+
+Validation after the four backports:
+- `pnpm lint` — baseline preserved (1 pre-existing error + 8 warnings + 10 infos).
+- `pnpm test` — 32/32 passing across 7 files.
+- Live API smoke — share-token replay blocked (401), CSV formula input
+  rejected (400), session count stable after a performance event, and
+  `llm` channel populated from a chatgpt.com referrer in both the regular
+  and expanded channel metrics endpoints. Zero ERROR-level log entries.
+
+
